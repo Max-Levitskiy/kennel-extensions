@@ -1,0 +1,14 @@
+name = "shell-command"
+version = "0.1.0"
+description = "Runs a shell command of yours when a connected event arrives"
+interval_secs = 3600
+capabilities = ["run_command"]
+
+[[actions]]
+name = "run"
+description = "Run a shell command with the event payload as JSON on stdin"
+
+[[actions.params]]
+name = "command"
+description = "Shell command line; the event payload arrives as JSON on stdin; KENNEL_EXTENSION, KENNEL_EVENT, KENNEL_EVENT_ID, KENNEL_CONNECTION are set"
+required = true

@@ -1,3 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["sd-keepalive", "gdrive-watchdog", "sketchybar-watchdog", "aerospace-watchdog", "voice-memos-sync"]
+members = ["sd-keepalive", "gdrive-watchdog", "sketchybar-watchdog", "aerospace-watchdog", "voice-memos-sync", "shell-command", "fellow-watcher"]
+
+# shell-command and fellow-watcher need the SDK's actions API, which is on the
+# kennel branch Max-Levitskiy/when-then-split, not on main yet. Cargo resolves a
+# git dependency before patching it, so the crates name branch = "main" and
+# this patch swaps in a local checkout of that branch for every crate here.
+# Remove it once the kennel PR merges.
+[patch."https://github.com/Max-Levitskiy/kennel"]
+kennel-guest-sdk = { path = "/home/max/orca/workspaces/kennel/when-then-split/crates/kennel-guest-sdk" }
