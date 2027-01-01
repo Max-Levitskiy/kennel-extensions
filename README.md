@@ -11,6 +11,8 @@ index its GUI reads by default:
 | `voice-memos-sync` | Typed filesystem events back up iCloud Voice Memos to a selected Google Drive account |
 | `sketchybar-watchdog` | sketchybar missing from any display; restarts it (needs `kennel-barprobe` from Kennel.app) |
 | `aerospace-watchdog` | AeroSpace running without its CLI socket, so `aerospace` commands fail; restarts AeroSpace |
+| `fellow-watcher` | Fellow: new AI notes, transcripts, notes and action items, as events to connect |
+| `shell-command` | action: runs a command of yours for a connected event (plus `kennel-orca-claude`) |
 
 Each extension is a `cdylib` crate built to `wasm32-unknown-unknown` against
 `kennel-guest-sdk`, plus a `manifest.toml` that declares the host capabilities it

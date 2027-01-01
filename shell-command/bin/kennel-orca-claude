@@ -1,0 +1,118 @@
+#!/bin/bash
+# Runs a Claude Code session in an Orca workspace for a kennel event, waits
+# until it is done, and closes its terminal. Meant as the command of a
+# shell-command connection:
+#
+#   kennel-orca-claude --folder ~/git/notes --skill meeting-recap
+#
+# The event payload arrives on stdin (shell-command pipes it). It is saved to a
+# file and the session is told where, so nothing from the payload ever lands on
+# a command line.
+#
+# Options:
+#   --folder DIR       Orca workspace to run in (required; `orca repo add --path DIR` first)
+#   --skill NAME       skill to invoke, as /NAME
+#   --prompt TEXT      extra instructions after the skill (or instead of it)
+#   --timeout-min N    give up after N minutes (default 30); keep the
+#                      connection's timeout_secs above this
+#   --keep-open        leave the Orca terminal open afterwards
+#   --model ID         passed to claude --model
+#
+# "Finished" is decided by Claude's own hooks, not by watching the screen: a
+# Stop hook writes a marker when Claude ends its turn, and a PreToolUse hook
+# removes it whenever Claude starts working again (say, after a background
+# task it was waiting on completes). The session is done once the marker has
+# stayed for 30 s. Orca's tui-idle can't be used for this: it also fires
+# while Claude is still starting up.
+#
+# Exit status: 0 when Claude finished, 1 on a usage or launch error, 2 when it
+# timed out. The last screen of the session is printed either way, so it
+# lands in the kennel run's output.
+set -euo pipefail
+
+folder="" skill="" extra="" timeout_min=30 keep_open=0 model=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --folder) folder="$2"; shift 2 ;;
+    --skill) skill="$2"; shift 2 ;;
+    --prompt) extra="$2"; shift 2 ;;
+    --timeout-min) timeout_min="$2"; shift 2 ;;
+    --keep-open) keep_open=1; shift ;;
+    --model) model="$2"; shift 2 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+[ -n "$folder" ] || { echo "--folder is required" >&2; exit 1; }
+[ -n "$skill$extra" ] || { echo "give --skill, --prompt or both" >&2; exit 1; }
+case "$timeout_min" in ''|*[!0-9]*) echo "--timeout-min must be a number" >&2; exit 1 ;; esac
+case "$skill" in *[!A-Za-z0-9:_-]*) echo "--skill must be a plain skill name" >&2; exit 1 ;; esac
+case "$model" in *[!A-Za-z0-9._-]*) echo "--model must be a plain model id" >&2; exit 1 ;; esac
+folder="$(cd "$folder" && pwd)"
+command -v orca >/dev/null || { echo "orca is not on PATH" >&2; exit 1; }
+
+# One directory per run, named by the event so a run can be traced back.
+work="${KENNEL_ORCA_DIR:-$HOME/.cache/kennel/orca-claude}/$(date +%Y%m%dT%H%M%S)-$(printf '%s' "${KENNEL_EVENT_ID:-manual}" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
+mkdir -p "$work"
+payload="$work/payload.json"
+prompt="$work/prompt.md"
+marker="$work/stopped"
+settings="$work/settings.json"
+if [ -t 0 ]; then echo '{}' > "$payload"; else cat > "$payload"; fi
+
+{
+  if [ -n "$skill" ]; then printf '/%s %s\n\n' "$skill" "$extra"; else printf '%s\n\n' "$extra"; fi
+  printf 'kennel started this session automatically: %s emitted %s (event id %s).\n' \
+    "${KENNEL_EXTENSION:-?}" "${KENNEL_EVENT:-?}" "${KENNEL_EVENT_ID:-?}"
+  printf 'The event payload (JSON) is in %s. Read it first.\n\n' "$payload"
+  printf 'Nobody is watching this session. Do not ask questions or wait for input: make reasonable decisions, note any assumptions, and end with a short summary of what you did. Do not leave background tasks running: wait for anything you start before your final reply, because the session is closed once you stop.\n'
+} > "$prompt"
+
+cat > "$settings" <<JSON
+{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "touch '$marker'"}]}],
+  "PreToolUse": [{"hooks": [{"type": "command", "command": "rm -f '$marker'"}]}]
+}}
+JSON
+
+model_flag=""
+[ -n "$model" ] && model_flag="--model $model"
+# Every interpolated value was checked above or is a path we built.
+cmd="claude --permission-mode bypassPermissions --settings '$settings' $model_flag \"\$(cat '$prompt')\""
+
+created="$(orca terminal create --worktree "path:$folder" --title "kennel: ${skill:-claude}" --command "$cmd" --json)" || {
+  echo "orca could not open a terminal in $folder (is it an Orca workspace? try: orca repo add --path $folder, with --kind folder if it is not a git repo)" >&2
+  echo "$created" >&2
+  exit 1
+}
+handle="$(printf '%s' "$created" | sed -n 's/.*"handle": *"\(term_[^"]*\)".*/\1/p' | head -n1)"
+[ -n "$handle" ] || { echo "no terminal handle in orca's reply: $created" >&2; exit 1; }
+echo "$handle" > "$work/terminal"
+echo "started Claude in $folder (terminal $handle, files in $work)"
+
+settle=30
+deadline=$(( $(date +%s) + timeout_min * 60 ))
+status=2
+stopped_since=""
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  if [ -f "$marker" ]; then
+    stopped_since="${stopped_since:-$(date +%s)}"
+    if [ $(( $(date +%s) - stopped_since )) -ge "$settle" ]; then status=0; break; fi
+  else
+    stopped_since=""
+  fi
+  # Closed by hand, or Orca went away.
+  if ! orca terminal show --terminal "$handle" --json >/dev/null 2>&1; then status=1; break; fi
+  sleep 5
+done
+
+orca terminal read --terminal "$handle" --screen 2>/dev/null | tee "$work/screen.txt" || true
+if [ "$keep_open" = 0 ]; then
+  orca terminal close --terminal "$handle" --tab --json >/dev/null 2>&1 || echo "could not close terminal $handle" >&2
+fi
+case $status in
+  0) echo "Claude finished." ;;
+  1) echo "the Orca terminal went away before Claude finished" >&2 ;;
+  2) echo "timed out after $timeout_min min" >&2 ;;
+esac
+exit $status
